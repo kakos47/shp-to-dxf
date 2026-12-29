@@ -1,0 +1,2 @@
+# Test-only dependency. No runtime dependencies in the HTML.
+ezdxf==1.4.3

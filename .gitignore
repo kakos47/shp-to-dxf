@@ -1,0 +1,40 @@
+# Local tools / environments
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+node_modules/
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.pfx
+*.token
+credentials.json
+secrets.json
+*.log
+.DS_Store
+Thumbs.db
+# Local GIS and CAD exports; only known synthetic fixtures are tracked
+*.shp
+*.shx
+*.dbf
+*.prj
+*.cpg
+*.sbn
+*.sbx
+*.gpkg
+*.geojson
+*.dxf
+*.dwg
+*.dwl
+*.dwl2
+*.zip
+!Example-polygon.shp
+!Example-polygon.dxf
+# Local output / test artifacts
+out/
+build/
+dist/

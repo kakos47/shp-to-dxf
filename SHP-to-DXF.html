@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>SHP → DXF | Belogurov Tools</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f0f3f7;color:#182b3e;font-family:Segoe UI,Arial,sans-serif;font-size:15px;line-height:1.55}.wrap{max-width:920px;margin:32px auto;padding:0 20px}.head{display:flex;justify-content:space-between;align-items:center;margin-bottom:18px}.tag{font-size:11px;text-transform:uppercase;letter-spacing:2px;color:#527087;font-weight:700}h1{font-size:34px;margin:1px 0}.badge{background:#dcece7;color:#1c644d;padding:8px 13px;border-radius:20px;font-size:13px;font-weight:700}.card{background:white;border:1px solid #d5dee7;border-radius:15px;padding:24px;margin:14px 0;box-shadow:0 6px 20px #142b4c08}h2{font-size:19px;margin:0 0 14px}.drop{padding:25px;border:2px dashed #9cb1c7;background:#f7faff;text-align:center;border-radius:10px}.drop.over{border-color:#2764a1;background:#e8f3ff}.file{margin:10px 0;display:block;width:100%;font-size:14px}label{font-weight:600;display:block;margin:10px 0 4px}input[type=text]{width:100%;padding:11px;border:1px solid #afbdcb;border-radius:7px;font:inherit}.row{display:flex;gap:15px;align-items:center;margin:15px 0}.row>*{flex:1}button{background:#155895;color:white;padding:13px 25px;border:0;border-radius:8px;font:600 16px Segoe UI,Arial;cursor:pointer}button:disabled{background:#a9b5bf;cursor:default}.hint{font-size:13px;color:#5a707e}.alert{background:#fff6db;color:#76551c;border-left:4px solid #dca827;padding:11px 14px;font-size:14px}.ok{color:#1b7950}.err{color:#b02020}.status{white-space:pre-wrap;overflow-wrap:anywhere;font-family:Consolas,monospace;font-size:13px;padding:14px;background:#f1f5f8;border-radius:7px;min-height:44px}.foot{color:#5a707e;text-align:center;font-size:12px;padding:20px}a{color:#155895}@media(max-width:600px){.wrap{margin:16px auto;padding:0 10px}.card{padding:14px}.head{display:block}.row{display:block}button{width:100%;margin-top:8px}}
+</style></head>
+<body><div class="wrap"><div class="head"><div><div class="tag">Belogurov Tools · v0.1.0</div><h1>SHP → DXF</h1><div>Конвертация геометрии для AutoCAD без QGIS</div></div><div class="badge">● Офлайн</div></div>
+<div class="card"><h2>1. Исходный файл</h2><div class="drop" id="drop"><strong>Выберите или перетащите один .shp</strong><input class="file" id="shp" type="file" accept=".shp"><div class="hint">Для геометрии достаточно SHP. SHX и DBF не нужны.</div></div>
+<label for="prj">Система координат (.prj), необязательно</label><input id="prj" class="file" type="file" accept=".prj"><div class="hint" id="crs">Не указана. Конвертер не пересчитывает координаты.</div></div>
+<div class="card"><h2>2. Параметры DXF</h2>
+<label for="layer">Имя слоя (латинские буквы, цифры, дефис, подчёркивание)</label><input id="layer" type="text" value="SHP_GEOMETRY" maxlength="31">
+<label style="font-weight:normal"><input id="flatten" type="checkbox"> Сделать 2D (все Z = 0)</label>
+<div class="alert">X и Y сохраняются в исходном порядке и единицах. Если SHP в географических градусах (например, WGS 84), DXF тоже будет в градусах, а не в метрах. Полигональные контуры, включая отверстия, экспортируются отдельными замкнутыми полилиниями; DBF-атрибуты, M и подписи не переносятся.</div>
+<div class="row"><button id="go" disabled>Конвертировать и скачать DXF</button><span class="hint">Формат ASCII DXF R12 · POINT / POLYLINE</span></div>
+<h2>3. Результат</h2><div id="status" class="status" role="status">Ожидание файла.</div></div>
+<div class="foot">Обработка полностью в браузере · Исходные файлы не изменяются<br>Для DWG откройте DXF в AutoCAD и выберите «Сохранить как» → DWG.</div></div>
+<script id="core">
+function convertShp(buffer, options) {
+  const d=new DataView(buffer);
+  const supported=new Set([0,1,3,5,8,11,13,15,18,21,23,25,28]);
+  const ztypes=new Set([11,13,15,18]), mtypes=new Set([21,23,25,28]);
+  const ptypes=new Set([1,11,21]), multitypes=new Set([8,18,28]), polys=new Set([5,15,25]);
+  function fail(s){throw new Error(s);}
+  const layer=String(options.layer||'SHP_GEOMETRY').trim();
+  if(!/^[A-Za-z0-9_-]{1,31}$/.test(layer))fail('Недопустимое имя слоя. Используйте латиницу, цифры, дефис или подчёркивание (до 31 знака).');
+  if(d.byteLength<100)fail('Файл слишком короткий: отсутствует заголовок SHP.');
+  if(d.getInt32(0,false)!==9994||d.getInt32(28,true)!==1000)fail('Это не поддерживаемый ESRI Shapefile.');
+  if(d.getInt32(24,false)*2!==d.byteLength)fail('Размер файла не совпадает с заголовком: файл повреждён или обрезан.');
+  const headerType=d.getInt32(32,true);
+  if(!supported.has(headerType))fail('Тип геометрии '+headerType+' не поддерживается (в том числе MultiPatch).');
+  const types={0:'Null',1:'Point',3:'PolyLine',5:'Polygon',8:'MultiPoint',11:'PointZ',13:'PolyLineZ',15:'PolygonZ',18:'MultiPointZ',21:'PointM',23:'PolyLineM',25:'PolygonM',28:'MultiPointM'};
+  let out=[],chunk='',records=0,empty=0,entities=0,vertices=0,points=0,lines=0,rings=0;
+  let min=[Infinity,Infinity,Infinity],max=[-Infinity,-Infinity,-Infinity];
+  function tag(c,v){chunk+=c+'\r\n'+String(v)+'\r\n'; if(chunk.length>131072){out.push(chunk);chunk='';}}
+  function tags(...arr){for(let i=0;i<arr.length;i+=2)tag(arr[i],arr[i+1]);}
+  function xyz(p){tags(10,p[0],20,p[1],30,p[2]);}
+  function coord(p){for(let i=0;i<3;i++){if(!Number.isFinite(p[i]))fail('Недопустимая координата (NaN или бесконечность).');min[i]=Math.min(min[i],p[i]);max[i]=Math.max(max[i],p[i]);}}
+  function emitPoint(p){coord(p);tags(0,'POINT',8,layer);xyz(p);entities++;points++;vertices++;}
+  function same(a,b){return a[0]===b[0]&&a[1]===b[1]&&a[2]===b[2];}
+  function emitPolyline(p,closed,threeD){
+    if(closed&&p.length>1&&same(p[0],p[p.length-1]))p.pop();
+    if(p.length<(closed?3:2))fail('В записи '+records+' недостаточно вершин для '+(closed?'контура':'линии')+'.');
+    tags(0,'POLYLINE',8,layer,66,1,10,0,20,0,30,0,70,(closed?1:0)+(threeD?8:0));
+    for(const v of p){coord(v);tags(0,'VERTEX',8,layer);xyz(v);if(threeD)tag(70,32);vertices++;}
+    tags(0,'SEQEND',8,layer);entities++;if(closed)rings++;else lines++;
+  }
+  for(let at=100;at<d.byteLength;){
+    if(at+8>d.byteLength)fail('Неполный заголовок записи SHP.');
+    const words=d.getInt32(at+4,false);
+    const start=at+8, end=start+words*2;
+    if(words<2||end>d.byteLength)fail('Повреждённая или неполная запись SHP.');
+    records++; const t=d.getInt32(start,true);
+    const length=end-start, hasZ=ztypes.has(t), threeD=hasZ&&!options.flatten, hasM=mtypes.has(t);
+    function need(n){if(n>length)fail('Запись '+records+' обрезана.');}
+    function readInt(offset){need(offset+4);return d.getInt32(start+offset,true);}
+    function readDouble(offset){need(offset+8);return d.getFloat64(start+offset,true);}
+    function readPoint(xy,z){
+      const x=readDouble(xy),y=readDouble(xy+8),zz=hasZ?readDouble(z):0;
+      if(![x,y,zz].every(Number.isFinite))fail('Запись '+records+': недопустимые координаты.');
+      return [x,y,threeD?zz:0];
+    }
+    function checkTail(base,count){
+      const measureLength=16+8*count;
+      if(hasZ){need(base+measureLength);base+=measureLength;}
+      if(hasZ||hasM) {
+        if(length!==base&&length!==base+measureLength)fail('Запись '+records+': некорректная длина массива M.');
+      }else if(length!==base)fail('Запись '+records+': лишние байты в геометрии.');
+    }
+    if(t===0){if(length!==4)fail('Неверная null-запись.');empty++;at=end;continue;}
+    if(t!==headerType||!supported.has(t))fail('Тип записи '+records+' не совпадает с заголовком SHP.');
+    if(ptypes.has(t)){
+      const base=hasZ?28:20;need(base);
+      if(hasZ||hasM){if(length!==base&&length!==base+8)fail('Неверная длина PointZ/PointM.');if(hasM&&length!==28)fail('Нет M в PointM.');}
+      else if(length!==20)fail('Неверная длина Point.');
+      emitPoint(readPoint(4,20));
+    }else if(multitypes.has(t)){
+      need(40);const n=readInt(36);
+      if(n<1||n>Math.floor((length-40)/16))fail('Недопустимое число точек.');
+      const base=40+n*16;checkTail(base,n);
+      for(let j=0;j<n;j++)emitPoint(readPoint(40+j*16,base+16+j*8));
+    }else{
+      need(44);const parts=readInt(36),n=readInt(40);
+      if(parts<1||n<1||parts>n||parts>Math.floor((length-44)/4))fail('Некорректные индексы частей.');
+      const xy=44+parts*4, base=xy+n*16;
+      if(n>Math.floor((length-xy)/16))fail('Массив точек обрезан.');
+      checkTail(base,n);
+      const offsets=[];
+      for(let j=0;j<parts;j++){
+        const idx=readInt(44+j*4);
+        if(idx<0||idx>=n||(j===0&&idx!==0)||(j>0&&idx<=offsets[j-1]))fail('Некорректные индексы частей.');
+        offsets.push(idx);
+      }
+      offsets.push(n);
+      for(let j=0;j<parts;j++){
+        const p=[];
+        for(let k=offsets[j];k<offsets[j+1];k++)p.push(readPoint(xy+k*16,base+16+k*8));
+        emitPolyline(p,polys.has(t),threeD);
+      }
+    }
+    at=end;
+  }
+  if(!entities)fail('В SHP нет непустых геометрий.');
+  out.push(chunk); const geom=out;out=[];chunk='';
+  // R12 ASCII DXF. Explicit table entries and model-space entity flags.
+  tags(0,'SECTION',2,'HEADER',9,'$ACADVER',1,'AC1009',9,'$EXTMIN');xyz(min);tag(9,'$EXTMAX');xyz(max);
+  tags(9,'$PDMODE',70,35,9,'$PDSIZE',40,-2,0,'ENDSEC',0,'SECTION',2,'TABLES',
+    0,'TABLE',2,'LTYPE',70,1,0,'LTYPE',2,'CONTINUOUS',70,0,3,'Solid line',72,65,73,0,40,0,0,'ENDTAB',
+    0,'TABLE',2,'LAYER',70,layer==='0'?1:2,0,'LAYER',2,'0',70,0,62,7,6,'CONTINUOUS');
+  if(layer!=='0')tags(0,'LAYER',2,layer,70,0,62,7,6,'CONTINUOUS');
+  tags(0,'ENDTAB',0,'ENDSEC',0,'SECTION',2,'BLOCKS',0,'ENDSEC',0,'SECTION',2,'ENTITIES');
+  out.push(chunk);out.push(...geom);out.push('0\r\nENDSEC\r\n0\r\nEOF\r\n');
+  return {dxf:out.join(''),type:types[headerType],records,empty,entities,vertices,points,lines,rings,min,max,layer};
+}
+</script>
+<script>
+(function(){
+const $=id=>document.getElementById(id);
+let file=null;
+function status(s,kind){$('status').textContent=s;$('status').className='status '+(kind||'');}
+function choose(f){
+  file=null;$('go').disabled=true;
+  if(!f)return status('Ожидание файла.');
+  if(!/\.shp$/i.test(f.name))return status('Выберите файл .shp.','err');
+  if(f.size>100*1024*1024)return status('Предел этой версии — 100 МиБ. Для больших файлов нужна потоковая версия.','err');
+  file=f;
+  const raw=f.name.replace(/\.shp$/i,'').replace(/[^A-Za-z0-9_-]+/g,'_').replace(/^_+|_+$/g,'').slice(0,27);
+  $('layer').value=raw?'SHP_'+raw:'SHP_GEOMETRY';
+  $('go').disabled=false;
+  status(f.name+' · '+(f.size/1024).toFixed(1)+' КиБ\nГотов к конвертации.');
+}
+$('shp').onchange=()=>choose($('shp').files[0]);
+$('drop').ondragover=e=>{e.preventDefault();$('drop').classList.add('over');};
+$('drop').ondragleave=()=>$('drop').classList.remove('over');
+$('drop').ondrop=e=>{e.preventDefault();$('drop').classList.remove('over');if(e.dataTransfer.files.length!==1){file=null;$('go').disabled=true;return status('Перетащите один SHP за раз.','err');}choose(e.dataTransfer.files[0]);};
+$('prj').onchange=async()=>{
+  const f=$('prj').files[0];
+  if(!f){$('crs').textContent='Не указана. Конвертер не пересчитывает координаты.';return;}
+  if(f.size>100000){$('crs').textContent='PRJ слишком большой. Координаты не пересчитываются.';return;}
+  try{
+    const w=await f.text();
+    const m=w.match(/^\s*(?:\uFEFF)?\s*([A-Z0-9_]+)\s*\[\s*["']([^"']+)/i);
+    const geo=m&&/^(GEOGCS|GEOGCRS|GEODCRS)$/i.test(m[1]);
+    $('crs').textContent=m?m[2]+(geo?' — географические координаты; возможны градусы.':' — исходная СК, без преобразования.'):'Не удалось определить имя СК; координаты не пересчитываются.';
+  }catch(e){$('crs').textContent='PRJ прочитать не удалось.';}
+};
+$('go').onclick=async()=>{
+  if(!file)return;const f=file;
+  $('go').disabled=true;status('Обработка…');
+  try{
+    const r=convertShp(await f.arrayBuffer(),{layer:$('layer').value,flatten:$('flatten').checked});
+    const blob=new Blob([r.dxf],{type:'application/dxf'});
+    const url=URL.createObjectURL(blob),a=document.createElement('a');
+    a.href=url;a.download=f.name.replace(/\.shp$/i,'')+'.dxf';document.body.appendChild(a);a.click();a.remove();
+    setTimeout(()=>URL.revokeObjectURL(url),30000);
+    status('Готово: '+a.download+'\nТип: '+r.type+' | Записей: '+r.records+' | Пустых: '+r.empty+'\nDXF-объектов: '+r.entities+' (точек '+r.points+', линий '+r.lines+', контуров '+r.rings+')\nВершин: '+r.vertices+' | Слой: '+r.layer+'\nМинимум XYZ: '+r.min.join('; ')+'\nМаксимум XYZ: '+r.max.join('; ')+'\nЕсли чертёж выглядит пустым, в AutoCAD используйте ZOOM → Extents (Показать всё).','ok');
+  }catch(e){status('Ошибка: '+e.message+'\nDXF не сохранён.','err');}finally{$('go').disabled=!file;}
+};
+})();
+</script></body></html>
